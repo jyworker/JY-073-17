@@ -1,8 +1,11 @@
 package com.az.gitember.data;
 
+import com.az.gitember.service.OllamaModelConfig;
 import com.fasterxml.jackson.annotation.JsonAutoDetect;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -44,7 +47,14 @@ public class Settings {
     private int fontSize = 13;
     private Boolean enableLeakDetector = false; //EXPERIMENTAL FEATURE
     private Boolean enableBranchCompareDescription = false; //EXPERIMENTAL FEATURE
+    private Boolean enableCodeReview = false; //EXPERIMENTAL FEATURE
     private String  llmDetectorModel   = "llama3.2";
+
+    @JsonDeserialize(as = LinkedHashMap.class)
+    private LinkedHashMap<String, OllamaModelConfig> ollamaModelConfigs = new LinkedHashMap<>();
+
+    @JsonDeserialize(as = LinkedHashMap.class)
+    private LinkedHashMap<String, String> ollamaScenarioBindings = new LinkedHashMap<>();
 
     public Boolean getEnableBranchCompareDescription() {
         return enableBranchCompareDescription;
@@ -128,5 +138,31 @@ public class Settings {
      */
     public Set<String> getEffectiveIgnoreCompareFiles() {
         return ignoreCompareFiles != null ? ignoreCompareFiles : DEFAULT_IGNORE_COMPARE_FILES;
+    }
+
+    public Boolean getEnableCodeReview() {
+        return enableCodeReview;
+    }
+
+    public void setEnableCodeReview(Boolean enableCodeReview) {
+        this.enableCodeReview = enableCodeReview;
+    }
+
+    public Map<String, OllamaModelConfig> getOllamaModelConfigs() {
+        return ollamaModelConfigs;
+    }
+
+    public void setOllamaModelConfigs(Map<String, OllamaModelConfig> ollamaModelConfigs) {
+        this.ollamaModelConfigs = ollamaModelConfigs != null
+                ? new LinkedHashMap<>(ollamaModelConfigs) : new LinkedHashMap<>();
+    }
+
+    public Map<String, String> getOllamaScenarioBindings() {
+        return ollamaScenarioBindings;
+    }
+
+    public void setOllamaScenarioBindings(Map<String, String> ollamaScenarioBindings) {
+        this.ollamaScenarioBindings = ollamaScenarioBindings != null
+                ? new LinkedHashMap<>(ollamaScenarioBindings) : new LinkedHashMap<>();
     }
 }

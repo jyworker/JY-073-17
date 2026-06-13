@@ -1,5 +1,7 @@
 package com.az.gitember.service.detector.impl;
 
+import com.az.gitember.service.ModelScenario;
+import com.az.gitember.service.OllamaMultiModelManager;
 import com.az.gitember.service.detector.Confidence;
 import com.az.gitember.service.detector.Detector;
 import com.az.gitember.service.detector.Finding;
@@ -37,9 +39,31 @@ public class LlmSecretDetector implements Detector {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * When {@code true} the detector uses the central {@link OllamaMultiModelManager}
+     * (scenario routing, hot-swap, perf tracking). When {@code false} it falls back
+     * to the raw {@link #model} built from explicit constructor args (legacy mode).
+     */
+    private final boolean useMultiModelManager;
+
     private final OllamaChatModel model;
 
+    /** Creates a detector that routes via the multi-model manager (recommended). */
+    public LlmSecretDetector() {
+        this.useMultiModelManager = true;
+        this.model = null;
+    }
+
+    /**
+     * Legacy constructor – creates a detector pinned to a specific base URL / model
+     * without scenario routing or performance tracking. Kept for backward compat.
+     *
+     * @deprecated Prefer {@link #LlmSecretDetector()} which picks up the scenario
+     *             binding from {@link OllamaMultiModelManager}.
+     */
+    @Deprecated
     public LlmSecretDetector(String baseUrl, String modelName) {
+        this.useMultiModelManager = false;
         this.model = OllamaChatModel.builder()
                 .baseUrl(baseUrl)
                 .modelName(modelName)
@@ -62,7 +86,12 @@ public class LlmSecretDetector implements Detector {
 
         String response;
         try {
-            response = model.generate(prompt);
+            if (useMultiModelManager) {
+                response = OllamaMultiModelManager.getInstance()
+                        .generate(ModelScenario.SECRET_DETECTION, prompt);
+            } else {
+                response = model.generate(prompt);
+            }
         } catch (Exception e) {
             log.log(Level.WARNING, "LLM secret scan failed for " + context.getFile(), e);
             return Collections.emptyList();

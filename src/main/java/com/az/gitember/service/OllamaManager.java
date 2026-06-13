@@ -1,5 +1,8 @@
 package com.az.gitember.service;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.URI;
@@ -9,12 +12,11 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.*;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Optional;
+import java.util.*;
 import java.util.function.LongConsumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -272,6 +274,186 @@ public final class OllamaManager {
         ProcessBuilder pb = new ProcessBuilder(bin.toString(), "pull", modelName);
         pb.redirectErrorStream(true);
         return pb.start();
+    }
+
+    // =========================================================================
+    //  Multi-model helpers
+    // =========================================================================
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /**
+     * Returns a list of all models currently available in the local Ollama library.
+     * Each entry is a map with keys like "name", "model", "size", "modified_at", etc.
+     *
+     * @return list of available model descriptors, or empty list if Ollama is not running
+     */
+    public static List<Map<String, Object>> listLocalModels() {
+        return listLocalModels(BASE_URL);
+    }
+
+    /**
+     * Returns a list of all models available at the specified Ollama server.
+     *
+     * @param baseUrl base URL of the Ollama server
+     * @return list of available model descriptors
+     */
+    public static List<Map<String, Object>> listLocalModels(String baseUrl) {
+        try {
+            HttpClient client = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(3))
+                    .build();
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + "/api/tags"))
+                    .timeout(Duration.ofSeconds(5))
+                    .GET().build();
+            HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() != 200) return Collections.emptyList();
+
+            Map<String, Object> body = MAPPER.readValue(resp.body(),
+                    new TypeReference<Map<String, Object>>() {});
+            Object models = body.get("models");
+            if (models instanceof List) {
+                @SuppressWarnings("unchecked")
+                List<Map<String, Object>> modelList = (List<Map<String, Object>>) models;
+                return modelList;
+            }
+            return Collections.emptyList();
+        } catch (Exception e) {
+            log.log(Level.FINE, "listLocalModels failed", e);
+            return Collections.emptyList();
+        }
+    }
+
+    /**
+     * Returns just the names of all locally available models.
+     *
+     * @return list of model names (e.g. ["llama3.2:latest", "qwen2.5-coder:7b"])
+     */
+    public static List<String> listLocalModelNames() {
+        return listLocalModels().stream()
+                .map(m -> (String) m.get("name"))
+                .filter(Objects::nonNull)
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * Checks availability for a collection of model names at once.
+     *
+     * @param modelNames collection of model names to check
+     * @return map of modelName → availability (true if present locally)
+     */
+    public static Map<String, Boolean> checkModelsAvailable(Collection<String> modelNames) {
+        Set<String> available = new HashSet<>(listLocalModelNames());
+        Map<String, Boolean> result = new LinkedHashMap<>();
+        for (String name : modelNames) {
+            result.put(name, isModelInSet(name, available));
+        }
+        return result;
+    }
+
+    private static boolean isModelInSet(String modelName, Set<String> available) {
+        if (available.contains(modelName)) return true;
+        String base = modelName.contains(":") ? modelName : modelName + ":";
+        for (String a : available) {
+            if (a.equals(modelName) || a.startsWith(base)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Returns {@code true} if the named model is present at the given Ollama server.
+     *
+     * @param modelName model name to check
+     * @param baseUrl   Ollama server base URL
+     * @return true if the model is available
+     */
+    public static boolean isModelAvailable(String modelName, String baseUrl) {
+        try {
+            HttpClient client = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(3))
+                    .build();
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + "/api/tags"))
+                    .timeout(Duration.ofSeconds(5))
+                    .GET().build();
+            HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() != 200) return false;
+            String body = resp.body();
+            String base = modelName.contains(":") ? modelName : modelName + ":";
+            return body.contains("\"" + modelName + "\"")
+                    || body.contains("\"" + base);
+        } catch (Exception e) {
+            log.log(Level.FINE, "isModelAvailable check failed for " + modelName, e);
+            return false;
+        }
+    }
+
+    /**
+     * Pings a model to verify it's loadable and responding. This actually sends
+     * a trivial generation request to ensure the model can be loaded into memory.
+     *
+     * @param baseUrl   Ollama server URL
+     * @param modelName model to ping
+     * @return true if the model responds successfully
+     */
+    public static boolean pingModel(String baseUrl, String modelName) {
+        try {
+            HttpClient client = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(5))
+                    .build();
+            String json = """
+                    {"model": "%s", "prompt": "Hi", "stream": false, "options": {"num_predict": 1}}
+                    """.formatted(modelName);
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + "/api/generate"))
+                    .timeout(Duration.ofSeconds(30))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(json))
+                    .build();
+            HttpResponse<Void> resp = client.send(req, HttpResponse.BodyHandlers.discarding());
+            return resp.statusCode() == 200;
+        } catch (Exception e) {
+            log.log(Level.FINE, "pingModel failed for " + modelName, e);
+            return false;
+        }
+    }
+
+    /**
+     * Returns version information from the running Ollama server.
+     *
+     * @return version string, or "unknown" if not available
+     */
+    public static String getVersion() {
+        return getVersion(BASE_URL);
+    }
+
+    /**
+     * Returns version information from the specified Ollama server.
+     *
+     * @param baseUrl Ollama server URL
+     * @return version string
+     */
+    public static String getVersion(String baseUrl) {
+        try {
+            HttpClient client = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(2))
+                    .build();
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + "/api/version"))
+                    .timeout(Duration.ofSeconds(3))
+                    .GET().build();
+            HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() == 200) {
+                Map<String, Object> body = MAPPER.readValue(resp.body(),
+                        new TypeReference<Map<String, Object>>() {});
+                Object ver = body.get("version");
+                if (ver != null) return ver.toString();
+            }
+        } catch (Exception e) {
+            log.log(Level.FINE, "getVersion failed", e);
+        }
+        return "unknown";
     }
 
     // =========================================================================

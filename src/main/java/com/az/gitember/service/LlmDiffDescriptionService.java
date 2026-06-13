@@ -1,14 +1,12 @@
 package com.az.gitember.service;
 
-import dev.langchain4j.model.ollama.OllamaChatModel;
-
-import java.time.Duration;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
  * Generates a human-readable AI description of a unified diff using a local
- * Ollama LLM.
+ * Ollama LLM, routed through {@link OllamaMultiModelManager} with the
+ * {@link ModelScenario#DIFF_DESCRIPTION} scenario binding.
  *
  * <p>The description includes:</p>
  * <ul>
@@ -19,47 +17,71 @@ import java.util.logging.Logger;
  *
  * <p>Input diff is truncated to {@link #MAX_DIFF_CHARS} before sending to
  * avoid exceeding typical model context windows.</p>
+ *
+ * <p>All calls are transparently performance-tracked by the manager so users
+ * can compare latency and token usage across different model bindings.</p>
  */
 public final class LlmDiffDescriptionService {
 
     private static final Logger log = Logger.getLogger(LlmDiffDescriptionService.class.getName());
 
-    /** Characters of unified diff fed to the model (≈ 10 k tokens at avg 4 chars/token). */
     public static final int MAX_DIFF_CHARS = 12_000;
 
     private LlmDiffDescriptionService() {}
 
     /**
-     * Asks the locally-running Ollama model to describe the changes captured
-     * in {@code diffText}.
+     * Asks the Ollama model currently bound to {@link ModelScenario#DIFF_DESCRIPTION}
+     * to describe the changes captured in {@code diffText}.
+     *
+     * <p>This is the recommended entry point – it picks up the user's scenario
+     * binding, supports hot-swapping, and records performance statistics.</p>
      *
      * @param diffText  unified diff text (will be truncated if necessary)
      * @param labelA    human-friendly name of the base revision (e.g. branch name)
      * @param labelB    human-friendly name of the changed revision
-     * @param ollamaUrl Ollama base URL (e.g. {@code http://localhost:11434})
-     * @param modelName Ollama model name (e.g. {@code llama3.2})
      * @return formatted description, never {@code null}
      * @throws Exception if the model call fails
      */
     public static String describe(String diffText,
                                   String labelA,
-                                  String labelB,
-                                  String ollamaUrl,
-                                  String modelName) throws Exception {
+                                  String labelB) throws Exception {
         String truncated = diffText != null && diffText.length() > MAX_DIFF_CHARS
                 ? diffText.substring(0, MAX_DIFF_CHARS) + "\n... [diff truncated] ..."
                 : diffText;
 
-        OllamaChatModel model = OllamaChatModel.builder()
-                .baseUrl(ollamaUrl)
-                .modelName(modelName)
-                .timeout(Duration.ofMinutes(5))
-                .build();
-
         String prompt = buildPrompt(labelA, labelB, truncated);
-        log.log(Level.FINE, "Requesting diff description from {0} ({1})", new Object[]{ollamaUrl, modelName});
 
-        return model.generate(prompt);
+        OllamaModelConfig cfg = OllamaMultiModelManager.getInstance()
+                .getConfigForScenario(ModelScenario.DIFF_DESCRIPTION);
+        log.log(Level.FINE, "Requesting diff description from model {0} ({1})",
+                new Object[]{cfg.getId(), cfg.getModelName()});
+
+        return OllamaMultiModelManager.getInstance()
+                .generate(ModelScenario.DIFF_DESCRIPTION, prompt);
+    }
+
+    /**
+     * Legacy overload – kept for API compatibility. The explicit {@code ollamaUrl}
+     * and {@code modelName} parameters are ignored; the scenario binding from
+     * {@link OllamaMultiModelManager} is used instead.
+     *
+     * @param diffText  unified diff text
+     * @param labelA    base revision label
+     * @param labelB    changed revision label
+     * @param ollamaUrl <b>ignored</b> – use scenario bindings instead
+     * @param modelName <b>ignored</b> – use scenario bindings instead
+     * @return formatted description
+     * @throws Exception if the model call fails
+     * @deprecated Use {@link #describe(String, String, String)} which honours
+     *             the configured scenario binding and performance tracks calls.
+     */
+    @Deprecated
+    public static String describe(String diffText,
+                                  String labelA,
+                                  String labelB,
+                                  @SuppressWarnings("unused") String ollamaUrl,
+                                  @SuppressWarnings("unused") String modelName) throws Exception {
+        return describe(diffText, labelA, labelB);
     }
 
     // ── prompt ────────────────────────────────────────────────────────────────
